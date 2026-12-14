@@ -153,8 +153,12 @@ def test_rocm_layer_rejects_logits_soft_cap_before_allocating_state(
     impl._validate_options(logits_soft_cap=None, **options)
 
 
-def test_triton_backend_gathers_paged_kv(upstream: list[Any]) -> None:
+def test_triton_backend_gathers_paged_kv(
+    upstream: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
     sys.modules["flash_attn.flash_attn_interface"].USE_TRITON_ROCM = True  # type: ignore[attr-defined]
+    # Force gather fallback (AITER paged KV is covered separately).
+    monkeypatch.setenv("VLLM_GR_ROCM_AITER_PAGED_KV", "0")
     q = torch.zeros(2, 2, 8)
     cache = torch.zeros(3, 16, 2, 8)
 
@@ -173,6 +177,52 @@ def test_triton_backend_gathers_paged_kv(upstream: list[Any]) -> None:
     assert kwargs["block_table"] is None
     assert args[1].shape == (2 * 32, 2, 8)
     assert args[4].tolist() == [0, 20, 23]
+
+
+def test_triton_uniform_paged_prefers_aiter_kvcache(
+    upstream: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sys.modules["flash_attn.flash_attn_interface"].USE_TRITON_ROCM = True  # type: ignore[attr-defined]
+    monkeypatch.setenv("VLLM_GR_ROCM_AITER_PAGED_KV", "1")
+    calls: list[dict[str, Any]] = []
+
+    def fake_kvcache(q: Any, k_cache: Any, v_cache: Any, **kwargs: Any) -> Any:
+        calls.append({"q": q, "k": k_cache, "v": v_cache, **kwargs})
+        out = torch.zeros_like(q)
+        lse = torch.zeros(q.shape[0], q.shape[2], q.shape[1])
+        return (out, lse) if kwargs.get("return_softmax_lse") else out
+
+    aiter_mha = ModuleType("aiter.ops.triton.mha")
+    aiter_mha.flash_attn_with_kvcache = fake_kvcache  # type: ignore[attr-defined]
+    aiter_ops = ModuleType("aiter.ops.triton")
+    aiter_ops.mha = aiter_mha  # type: ignore[attr-defined]
+    aiter_ops_root = ModuleType("aiter.ops")
+    aiter_root = ModuleType("aiter")
+    monkeypatch.setitem(sys.modules, "aiter", aiter_root)
+    monkeypatch.setitem(sys.modules, "aiter.ops", aiter_ops_root)
+    monkeypatch.setitem(sys.modules, "aiter.ops.triton", aiter_ops)
+    monkeypatch.setitem(sys.modules, "aiter.ops.triton.mha", aiter_mha)
+
+    # Uniform multi-token queries (matches OneRec short-suffix / extend shapes).
+    q = torch.zeros(6, 2, 8)
+    cache = torch.zeros(3, 16, 2, 8)
+    out, lse = rocm_flash_attn.flash_attn_varlen_func(
+        q=q,
+        k=cache,
+        v=cache,
+        cu_seqlens_q=torch.tensor([0, 6], dtype=torch.int32),
+        seqused_k=torch.tensor([20], dtype=torch.int32),
+        max_seqlen_q=6,
+        max_seqlen_k=32,
+        block_table=torch.tensor([[0, 1]], dtype=torch.int32),
+        return_softmax_lse=True,
+    )
+
+    assert upstream == []
+    assert len(calls) == 1
+    assert calls[0]["q"].shape == (1, 6, 2, 8)
+    assert calls[0]["block_table"] is not None
+    assert out.shape == q.shape and lse.shape == (2, 6)
 
 
 def test_adapter_rejects_sinks_and_unaligned_paged_blocks(upstream: list[Any]) -> None:
