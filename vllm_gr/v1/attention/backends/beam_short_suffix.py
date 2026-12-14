@@ -150,15 +150,19 @@ def merge_short_suffix_attention(
     assert pool_key.shape == pool_value.shape and pool_key.stride() == pool_value.stride()
     assert heads % pool_key.shape[2] == 0
 
-    if (
+    # ROCm tensors report device.type == "cuda", but Gluon MMA is NVIDIA-only.
+    # Keep the portable Triton merge on HIP; it is the ROCm short-suffix path.
+    use_gluon_fa2 = (
         query.is_cuda
+        and not bool(getattr(torch.version, "hip", None))
         and steps <= 3
         and dim in (64, 128, 256)
         and heads // pool_key.shape[2] <= 16
         and query.dtype in (torch.float16, torch.bfloat16)
         and query.dtype == prefix_output.dtype == output.dtype == pool_key.dtype == pool_value.dtype
-    ):
-        # Gluon depends on NVIDIA-specific Triton APIs unavailable on NPU.
+    )
+    if use_gluon_fa2:
+        # Gluon depends on NVIDIA-specific Triton APIs unavailable on NPU/ROCm.
         from vllm_gr.v1.attention.backends.beam_short_suffix_fa2 import (
             merge_short_suffix_fa2,
         )

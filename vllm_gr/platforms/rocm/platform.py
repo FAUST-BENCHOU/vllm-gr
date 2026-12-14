@@ -34,8 +34,8 @@ class RocmGRPlatform(GRPlatform, RocmPlatform):
     default_worker_decision = cuda_family.DEFAULT_WORKER_DECISION
     supports_unconstrained = cuda_family.SUPPORTS_UNCONSTRAINED
     supports_dynamic_width = cuda_family.SUPPORTS_DYNAMIC_WIDTH
-    # The fused short-suffix kernel needs NVIDIA Gluon; ROCm keeps the generic cascade.
-    supports_short_suffix_attention = False
+    # Portable Triton short-suffix merge (not NVIDIA Gluon) is enabled on ROCm.
+    supports_short_suffix_attention = True
 
     def get_gr_worker_cls(self) -> str:
         # ROCm uses the CUDA-placement Worker and graphs.

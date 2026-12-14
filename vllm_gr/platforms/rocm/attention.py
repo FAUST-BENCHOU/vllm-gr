@@ -38,6 +38,8 @@ ROCM_FLASH_ATTN = gpu.FlashAttnOps(varlen=flash_attn_varlen_func, swaps_single_q
 
 reshape_and_cache = gpu.reshape_and_cache
 cache_unshared_kv = gpu.cache_unshared_kv
+validate_short_suffix_attention = gpu.validate_short_suffix_attention
+short_suffix_head_size_supported = gpu.short_suffix_head_size_supported
 
 prefill_attention = partial(gpu.prefill_attention, ops=ROCM_FLASH_ATTN)
 cascade_attention = partial(gpu.cascade_attention, ops=ROCM_FLASH_ATTN)

@@ -147,11 +147,11 @@ Follow the [quickstart](../quickstart.md) and the
 
 ## Current limitations
 
-- Short-suffix attention fusion uses NVIDIA-specific instructions and is
-  disabled on ROCm. Beam decode uses the generic cascade path.
+- Short-suffix attention fusion on ROCm uses the portable Triton merge path.
+  The NVIDIA Gluon FA2 kernel remains CUDA-only.
 - Attention sinks, FP8 KV cache and FlashAttention 3 prefill are not
   available on ROCm.
 - `gr.prefix_policy: auto` (calibrated prefix segmentation) is not supported;
   the platform rejects it at startup. Keep the default `off`.
-- Performance has not been characterized. The gRPC and Sidecar examples have
-  not been validated on ROCm.
+- End-to-end serving performance is still being characterized. The gRPC and
+  Sidecar examples have not been validated on ROCm.

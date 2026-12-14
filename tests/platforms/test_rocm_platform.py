@@ -78,7 +78,8 @@ def test_rocm_declares_its_beam_attention() -> None:
     impl = object.__new__(backend.get_impl_cls())
     assert impl._ops.__name__ == "vllm_gr.platforms.rocm.attention"
     assert impl._ops.get_flash_attn_version.__module__ == impl._ops.__name__
-    assert not rocm.supports_short_suffix_attention
+    # Portable Triton short-suffix merge is enabled on ROCm; Gluon remains CUDA-only.
+    assert rocm.supports_short_suffix_attention
     assert CudaGRPlatform().supports_short_suffix_attention
 
 

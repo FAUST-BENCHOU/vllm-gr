@@ -359,11 +359,11 @@ It does not infer execution capabilities from the allocation device.
 - CUDA runner paths select `CudaBeamAttentionContext`. It validates short-suffix
   attention and allocates stable all-layer pointer tables before graph capture.
   Whether short-suffix attention is enabled follows the platform capability
-  `supports_short_suffix_attention` (CUDA `True`; ROCm `False`, since the fused kernel
-  needs NVIDIA Gluon). The ROCm Impl takes
-  [its own kernels](../../../vllm_gr/platforms/rocm/attention.py) as `_ops` (FA2 only,
-  no sinks), and the shared GPU primitives take that FlashAttention's entry points as
-  an `ops` argument.
+  `supports_short_suffix_attention` (CUDA and ROCm `True`). CUDA may use the
+  NVIDIA Gluon FA2 kernel; ROCm uses the portable Triton merge. The ROCm Impl
+  takes [its own kernels](../../../vllm_gr/platforms/rocm/attention.py) as `_ops`
+  (FA2 only, no sinks), and the shared GPU primitives take that FlashAttention's
+  entry points as an `ops` argument.
 - Ascend V2 owns its Beam state and prepares fixed-address Decode inputs
   in its graph manager for the engine's cascade or xllm implementation.
 - A plugin can supply its own context subclass and options while reusing shared

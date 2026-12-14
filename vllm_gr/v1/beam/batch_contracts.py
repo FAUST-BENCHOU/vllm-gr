@@ -114,8 +114,16 @@ class BeamBatchItem(
         if isinstance(self.request, EngineCoreRequest) and not isinstance(
             self.request, BeamEngineCoreRequest
         ):
+            # Copy only fields the GR request accepts. Upstream EngineCoreRequest
+            # may grow fields (for example additional_information) that the GR
+            # subclass has not declared yet; msgspec rejects unknown kwargs.
+            allowed = set(BeamEngineCoreRequest.__struct_fields__)
             values = {
-                name: getattr(self.request, name) for name in EngineCoreRequest.__struct_fields__
+                name: getattr(self.request, name)
+                for name in getattr(
+                    self.request, "__struct_fields__", EngineCoreRequest.__struct_fields__
+                )
+                if name in allowed
             }
             if values["prompt_token_ids"] is not None:
                 values["prompt_token_ids"] = to_int64_tokens(values["prompt_token_ids"])
@@ -516,7 +524,10 @@ def validate_beam_batch_request(request: BeamBatchRequest) -> None:
                 "items must be ordered with contiguous item_index values from zero; "
                 f"expected {expected_index}, got {item.item_index!r}"
             )
-        if not isinstance(item.request, EngineCoreRequest):
+        # Prefer BeamEngineCoreRequest: msgspec/subclass identity against the
+        # imported EngineCoreRequest base can fail after long import graphs on
+        # ROCm stacks even when the instance MRO still lists that base.
+        if not isinstance(item.request, BeamEngineCoreRequest):
             _fail("item.request must be an EngineCoreRequest")
         if type(item.trie_id) is not int or item.trie_id < 0:
             _fail("item.trie_id must be a non-negative integer")
