@@ -13,9 +13,13 @@ the ROCm backend. ROCm support is tracked in
 | Radeon | Radeon AI PRO R9700 | `gfx1201` | FlashAttention Triton AMD backend |
 | Radeon | Radeon PRO W7900 | `gfx1100` | FlashAttention Triton AMD backend |
 
-These GPUs were validated with OneRec offline Beam search and HTTP serving on
-ModelRunner V2 using vLLM `v0.34.0` built from source on ROCm 10.1
-with PyTorch 2.12 (`rocm/pytorch:rocm10.1.0_ubuntu24.04_py3.12_pytorch_release_2.12.0`).
+Except where noted, these GPUs were validated with OneRec offline Beam search
+and HTTP serving on ModelRunner V2 using vLLM `v0.34.0` built from source on
+ROCm 10.1 with PyTorch 2.12
+(`rocm/pytorch:rocm10.1.0_ubuntu24.04_py3.12_pytorch_release_2.12.0`).
+MI300X was measured for offline Beam only (CK vs Triton install path) on
+vLLM `0.34.0+rocm714` / PyTorch `2.13.0+rocm7.14.0` (`rocm/pytorch:latest`);
+HTTP serving was not re-validated on that MI300X stack.
 
 ## Prerequisites
 
@@ -72,56 +76,65 @@ On Instinct GPUs, prefer the **Composable Kernel (CK)** build so paged Beam
 attention can call the native CK kernel with `block_table`. If only the Triton
 AMD backend is installed (`FLASH_ATTENTION_TRITON_AMD_ENABLE=TRUE` / missing
 `flash_attn_2_cuda`), the ROCm adapter gathers paged KV into a contiguous
-buffer before every varlen call, which is correct but slower.
+buffer before every paged varlen call (`block_table is not None`), which is
+correct but slower.
 
 === "Instinct (CK)"
 
-    Build the ROCm CK extension for your architecture. Set `GPU_ARCHS` to match
+    Build the ROCm CK extension for your architecture. Pass `GPU_ARCHS` to match
     the GPU (`gfx950` for MI355X, `gfx942` for MI300X / MI308X). Do **not** set
     `FLASH_ATTENTION_TRITON_AMD_ENABLE` for this path.
 
-    Use either the [ROCm/flash-attention](https://github.com/ROCm/flash-attention)
-    fork or the Dao-AILab revision pinned by vLLM's `docker/Dockerfile.rocm_base`
-    (for example `0e60e394`):
+    Use the Dao-AILab revision pinned by vLLM's `docker/Dockerfile.rocm_base`
+    (`0e60e394`). Initialize only the Composable Kernel submodule (the CK
+    build does not need `cutlass` or `aiter`):
 
     ```bash
-    git clone https://github.com/ROCm/flash-attention.git
+    git clone https://github.com/Dao-AILab/flash-attention.git
     cd flash-attention
-    git submodule update --init --recursive
-    # Lower parallelism if the compiler is OOM-killed (exit 137).
-    export GPU_ARCHS=gfx942   # gfx950 on MI355X
-    export MAX_JOBS=2
-    # Optional: shrink the generated kernel set for inference-sized heads.
-    # export OPT_DIM=128
-    python setup.py bdist_wheel --dist-dir=dist
-    pip install --no-deps dist/flash_attn-*.whl
+    git checkout 0e60e394
+    git submodule update --init csrc/composable_kernel
+    # Optional if the compiler is OOM-killed (exit 137):
+    # MAX_JOBS=2 \
+    # Optional: only for models with head_dim <= 128. Drops other head dims
+    # (e.g. 256) and dedicated <=64 kernels from the generated set:
+    # OPT_DIM=128 \
+    GPU_ARCHS=gfx942 python setup.py bdist_wheel --dist-dir=dist   # gfx950 on MI355X
+    unset FLASH_ATTENTION_TRITON_AMD_ENABLE
+    pip install --force-reinstall --no-deps dist/flash_attn-*.whl
+    cd ..
     ```
 
-    Confirm the CK extension loaded and the Triton fallback is off:
+    Confirm the installed wheel (not the source checkout) loads CK and leaves
+    the Triton fallback off:
 
     ```bash
     python - <<'PY'
     import flash_attn.flash_attn_interface as fa
-    import flash_attn_2_cuda  # must import
-    assert not getattr(fa, "USE_TRITON_ROCM", False), fa
+    import flash_attn_2_cuda  # must import from site-packages
+    assert not getattr(fa, "USE_TRITON_ROCM", False), (
+        f"USE_TRITON_ROCM={getattr(fa, 'USE_TRITON_ROCM', None)}; "
+        "unset FLASH_ATTENTION_TRITON_AMD_ENABLE and reinstall the CK wheel"
+    )
     print("CK FlashAttention OK", flash_attn_2_cuda.__file__)
     PY
     ```
 
-    On MI300X (`gfx942`), OneRec-1.7B offline Beam with the default ROCm
-    contract knobs (`beam_graph` on, `head_slice` auto, short-suffix on,
-    `prefix_policy` off) measured as follows (p50 wall time):
+    On MI300X (`gfx942`), OneRec-1.7B offline Beam (batch size 1, `max_tokens=5`,
+    `max_model_len=2048`, beam width as in the table) with the default
+    ROCm-effective knobs (`beam_graph_enabled` on, `head_slice` auto /
+    `head_slice_min_rows` 1024, `prefix_policy` off; short-suffix fusion stays
+    disabled on ROCm — see Current limitations) measured as follows (p50 wall
+    time) on vLLM `0.34.0+rocm714` / PyTorch `2.13.0+rocm7.14.0`:
 
     | Workload | Triton AMD + gather | CK paged (`block_table`) | Speedup |
     | --- | ---: | ---: | ---: |
-    | Beam width 64 | ~24.5 ms | ~17.5 ms | ~1.40× |
-    | Beam width 128 | — | ~17.4 ms | — |
-    | Paged FA microbench | ~0.46 ms | ~0.09–0.12 ms | several× |
+    | Beam width 64 (e2e) | ~24.5 ms | ~17.5 ms | ~1.40× |
+    | Beam width 128 (e2e) | ~36.6 ms | ~17.4 ms | ~2.1× |
+    | Paged FA microbench | ~0.46 ms | ~0.09–0.12 ms | ~4× |
 
-    Width-128 under the same Triton fallback was previously ~36.6 ms on this
-    stack; CK removes the gather tax and keeps e2e near the width-64 CK
-    result. Numbers are single-GPU, same container/model; treat them as
-    install-path guidance, not a published SLA.
+    Single-GPU, same container and model; treat as install-path guidance, not
+    a published SLA.
 
 === "Radeon (Triton)"
 
