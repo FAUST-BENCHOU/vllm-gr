@@ -108,6 +108,21 @@ buffer before every varlen call, which is correct but slower.
     PY
     ```
 
+    On MI300X (`gfx942`), OneRec-1.7B offline Beam with the default ROCm
+    contract knobs (`beam_graph` on, `head_slice` auto, short-suffix on,
+    `prefix_policy` off) measured as follows (p50 wall time):
+
+    | Workload | Triton AMD + gather | CK paged (`block_table`) | Speedup |
+    | --- | ---: | ---: | ---: |
+    | Beam width 64 | ~24.5 ms | ~17.5 ms | ~1.40× |
+    | Beam width 128 | — | ~17.4 ms | — |
+    | Paged FA microbench | ~0.46 ms | ~0.09–0.12 ms | several× |
+
+    Width-128 under the same Triton fallback was previously ~36.6 ms on this
+    stack; CK removes the gather tax and keeps e2e near the width-64 CK
+    result. Numbers are single-GPU, same container/model; treat them as
+    install-path guidance, not a published SLA.
+
 === "Radeon (Triton)"
 
     Composable Kernel FlashAttention does not support RDNA GPUs. Install the
@@ -180,5 +195,6 @@ Follow the [quickstart](../quickstart.md) and the
   available on ROCm.
 - `gr.prefix_policy: auto` (calibrated prefix segmentation) is not supported;
   the platform rejects it at startup. Keep the default `off`.
-- Performance has not been characterized. The gRPC and Sidecar examples have
-  not been validated on ROCm.
+- End-to-end Beam latency depends heavily on the FlashAttention install path
+  (see the MI300X CK vs Triton table above). The gRPC and Sidecar examples
+  have not been validated on ROCm.
