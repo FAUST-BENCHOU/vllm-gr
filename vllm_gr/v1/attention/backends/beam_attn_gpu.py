@@ -737,9 +737,14 @@ def cascade_attention(
         # Pure incremental short decode: consume the pool directly and
         # merge into the final output, avoiding packed KV and suffix FA2.
         decode_step_buf = getattr(beam_session.context, "decode_step_buf", None)
-        if getattr(
-            beam_session.context, "enable_short_suffix_attention", False
-        ) and _is_pure_beam_decode(attn_metadata, W):
+        # Short-suffix merge does not apply ALiBi/sinks/softcap; keep packed cascade.
+        if (
+            getattr(beam_session.context, "enable_short_suffix_attention", False)
+            and _is_pure_beam_decode(attn_metadata, W)
+            and alibi_slopes is None
+            and s_aux is None
+            and not logits_soft_cap
+        ):
             from vllm_gr.v1.attention.backends.beam_short_suffix import (
                 merge_short_suffix_attention,
             )

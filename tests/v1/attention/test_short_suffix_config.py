@@ -802,8 +802,9 @@ def _routing_tensor(shape: tuple[int, ...]) -> Any:
 
 
 @pytest.mark.parametrize("fa_version", [2, 3, 4])
+@pytest.mark.parametrize("hip_version", [None, "6.3.0"], ids=["cuda", "hip"])
 def test_fused_suffix_uses_the_fa2_emulating_kernel_for_every_prefix_backend(
-    monkeypatch: pytest.MonkeyPatch, fa_version: int
+    monkeypatch: pytest.MonkeyPatch, fa_version: int, hip_version: str | None
 ) -> None:
     """The fused suffix kernel is chosen by shape/dtype, never by FA version.
 
@@ -811,6 +812,7 @@ def test_fused_suffix_uses_the_fa2_emulating_kernel_for_every_prefix_backend(
     suffix arithmetic must stay on the FA2-emulating kernel for all of them: the
     routing function has no version knob, which this test locks down because the
     GPU parity tests skip FA3/FA4 fused combinations on hosts without CuTe.
+    CUDA hosts take the Gluon FA2 path; HIP hosts take the portable Triton merge.
     """
     from vllm_gr.v1.attention.backends import beam_short_suffix as suffix
 
@@ -825,14 +827,28 @@ def test_fused_suffix_uses_the_fa2_emulating_kernel_for_every_prefix_backend(
         alibi_slopes=None,
         sinks=None,
     )
+    monkeypatch.setattr(torch.version, "hip", hip_version, raising=False)
+
     # The Gluon-based fast kernel does not import on NPU Triton builds, so stub
     # the module instead of importing it; the routing decision is what matters.
     fast = ModuleType("vllm_gr.v1.attention.backends.beam_short_suffix_fa2")
-    calls: list[tuple[Any, ...]] = []
+    gluon_calls: list[tuple[Any, ...]] = []
     monkeypatch.setattr(
-        fast, "merge_short_suffix_fa2", lambda *args: calls.append(args), raising=False
+        fast, "merge_short_suffix_fa2", lambda *args: gluon_calls.append(args), raising=False
     )
     monkeypatch.setitem(sys.modules, fast.__name__, fast)
+
+    portable_calls: list[int] = []
+
+    class _PortableLaunch:
+        def __getitem__(self, grid: Any) -> Any:
+            def _run(*args: Any, **kwargs: Any) -> None:
+                portable_calls.append(1)
+
+            return _run
+
+    monkeypatch.setattr(suffix, "_short_suffix_merge_kernel", _PortableLaunch())
+
     suffix.merge_short_suffix_attention(
         output=_routing_tensor((4, 8, 128)),
         query=_routing_tensor((4, 8, 128)),
@@ -844,7 +860,51 @@ def test_fused_suffix_uses_the_fa2_emulating_kernel_for_every_prefix_backend(
         decode_step=_routing_tensor((4,)),
         scale=1.0,
     )
-    assert len(calls) == 1
+    if hip_version is None:
+        assert len(gluon_calls) == 1
+        assert portable_calls == []
+    else:
+        assert gluon_calls == []
+        assert portable_calls == [1]
+
+
+@pytest.mark.l1
+def test_rocm_alibi_layer_keeps_packed_cascade_when_short_suffix_defaults_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ROCm ALiBi layers must start with packed cascade, not raise on validate."""
+    import vllm.config
+    import vllm.platforms
+    from vllm.config import ParallelConfig
+
+    from tests.helpers.native_platform import native_platform
+    from vllm_gr.platforms.rocm import attention as rocm_attn
+    from vllm_gr.platforms.rocm.attention import RocmBeamAttentionImpl
+
+    monkeypatch.setattr(vllm.platforms, "current_platform", native_platform("ROCM", "cuda"))
+    monkeypatch.setattr(rocm_attn, "is_available", lambda: True)
+
+    config = SimpleNamespace(
+        additional_config={},
+        cache_config=SimpleNamespace(enable_prefix_caching=False),
+        parallel_config=ParallelConfig(),
+        scheduler_config=SimpleNamespace(enable_chunked_prefill=False),
+    )
+    GRConfig(beam_max_width=64).write_to_vllm_config(config)
+    monkeypatch.setattr(vllm.config, "get_current_vllm_config_or_none", lambda: config)
+
+    impl = RocmBeamAttentionImpl(
+        num_heads=16,
+        head_size=128,
+        scale=128**-0.5,
+        num_kv_heads=8,
+        alibi_slopes=[0.1] * 16,
+        sliding_window=None,
+        kv_cache_dtype="auto",
+        logits_soft_cap=0.0,
+    )
+    # Short-suffix disabled for this layer → quantized query input stays allowed.
+    assert impl.supports_quant_query_input is True
 
 
 pytestmark = pytest.mark.cpu_test

@@ -17,6 +17,7 @@ differ only where ROCm FlashAttention does:
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 from functools import cached_property, partial
 from types import ModuleType
 from typing import Any
@@ -39,7 +40,6 @@ ROCM_FLASH_ATTN = gpu.FlashAttnOps(varlen=flash_attn_varlen_func, swaps_single_q
 reshape_and_cache = gpu.reshape_and_cache
 cache_unshared_kv = gpu.cache_unshared_kv
 validate_short_suffix_attention = gpu.validate_short_suffix_attention
-short_suffix_head_size_supported = gpu.short_suffix_head_size_supported
 
 prefill_attention = partial(gpu.prefill_attention, ops=ROCM_FLASH_ATTN)
 cascade_attention = partial(gpu.cascade_attention, ops=ROCM_FLASH_ATTN)
@@ -102,6 +102,17 @@ class RocmBeamAttentionImpl(CudaBeamAttentionImpl):
             logits_soft_cap=logits_soft_cap,
             sinks=sinks,
         )
+
+    def _initialize_backend(self, config: Any) -> None:
+        # Short-suffix merge does not apply ALiBi/sinks/window; keep packed cascade
+        # for those layers so ROCm startup does not fail when the flag defaults on.
+        if (
+            self.alibi_slopes is not None
+            or self.sinks is not None
+            or self.sliding_window not in (None, (-1, -1), [-1, -1])
+        ):
+            config = replace(config, enable_short_suffix_attention=False)
+        super()._initialize_backend(config)
 
 
 class RocmBeamAttentionBackend(CudaBeamAttentionBackend):
