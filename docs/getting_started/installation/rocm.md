@@ -9,7 +9,7 @@ the ROCm backend. ROCm support is tracked in
 | Series | GPU | Architecture | FlashAttention backend |
 | --- | --- | --- | --- |
 | Instinct | MI355X | `gfx950` | ROCm FlashAttention (Composable Kernel) |
-| Instinct | MI308X | `gfx942` | ROCm FlashAttention (Composable Kernel) |
+| Instinct | MI300X / MI308X | `gfx942` | ROCm FlashAttention (Composable Kernel) |
 | Radeon | Radeon AI PRO R9700 | `gfx1201` | FlashAttention Triton AMD backend |
 | Radeon | Radeon PRO W7900 | `gfx1100` | FlashAttention Triton AMD backend |
 
@@ -68,18 +68,44 @@ pip install --no-deps dist/vllm-*.whl
 ## Install FlashAttention
 
 Beam attention uses the upstream `flash_attn` package that vLLM loads on ROCm.
+On Instinct GPUs, prefer the **Composable Kernel (CK)** build so paged Beam
+attention can call the native CK kernel with `block_table`. If only the Triton
+AMD backend is installed (`FLASH_ATTENTION_TRITON_AMD_ENABLE=TRUE` / missing
+`flash_attn_2_cuda`), the ROCm adapter gathers paged KV into a contiguous
+buffer before every varlen call, which is correct but slower.
 
 === "Instinct (CK)"
 
-    Use the revision pinned by vLLM's `docker/Dockerfile.rocm_base`:
+    Build the ROCm CK extension for your architecture. Set `GPU_ARCHS` to match
+    the GPU (`gfx950` for MI355X, `gfx942` for MI300X / MI308X). Do **not** set
+    `FLASH_ATTENTION_TRITON_AMD_ENABLE` for this path.
+
+    Use either the [ROCm/flash-attention](https://github.com/ROCm/flash-attention)
+    fork or the Dao-AILab revision pinned by vLLM's `docker/Dockerfile.rocm_base`
+    (for example `0e60e394`):
 
     ```bash
-    git clone https://github.com/Dao-AILab/flash-attention.git
+    git clone https://github.com/ROCm/flash-attention.git
     cd flash-attention
-    git checkout 0e60e394
-    git submodule update --init
-    GPU_ARCHS=gfx950 python setup.py bdist_wheel --dist-dir=dist
+    git submodule update --init --recursive
+    # Lower parallelism if the compiler is OOM-killed (exit 137).
+    export GPU_ARCHS=gfx942   # gfx950 on MI355X
+    export MAX_JOBS=2
+    # Optional: shrink the generated kernel set for inference-sized heads.
+    # export OPT_DIM=128
+    python setup.py bdist_wheel --dist-dir=dist
     pip install --no-deps dist/flash_attn-*.whl
+    ```
+
+    Confirm the CK extension loaded and the Triton fallback is off:
+
+    ```bash
+    python - <<'PY'
+    import flash_attn.flash_attn_interface as fa
+    import flash_attn_2_cuda  # must import
+    assert not getattr(fa, "USE_TRITON_ROCM", False), fa
+    print("CK FlashAttention OK", flash_attn_2_cuda.__file__)
+    PY
     ```
 
 === "Radeon (Triton)"
@@ -107,8 +133,9 @@ Beam attention uses the upstream `flash_attn` package that vLLM loads on ROCm.
     Do not use the Triton backend at the older `0e60e394` revision: its
     varlen path ignores `block_table` instead of rejecting it.
 
-Paged Beam attention uses 128-token KV blocks on ROCm. vLLM selects this size
-automatically for the GR attention backend.
+Paged Beam attention uses 128-token KV blocks on ROCm (required by the CK
+paged kernel). vLLM selects this size automatically for the GR attention
+backend.
 
 ## Install vLLM-GR
 
